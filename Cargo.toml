@@ -1,0 +1,20 @@
+[package]
+name = "vfnv"
+version = "1.0.7"
+edition = "2021"
+
+[lib]
+name = "fnv"
+
+[features]
+default = ["std"]
+std = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }
+
+[package.metadata.verus]
+verify = true
+
+[dependencies]
+vstd = { version = "0.0.0-2026-12-13-1030", default-features = false }

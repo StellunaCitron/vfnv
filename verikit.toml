@@ -1,0 +1,8 @@
+name = "vfnv"
+upstream_crate = "fnv"
+upstream_version = "1.0.7"
+
+[stats]
+unplanned = []
+
+[tcb]
