@@ -67,9 +67,13 @@ set.insert(2);
 //! [graphs]: https://cglab.ca/~abeinges/blah/hash-rs/
 
 #![cfg_attr(not(feature = "std"), no_std)]
+#![feature(proc_macro_hygiene)]
+#![cfg_attr(not(verus_keep_ghost), feature(stmt_expr_attributes))]
 
 #[cfg(all(not(feature = "std"), test))]
 extern crate alloc;
+
+use vstd::prelude::*;
 
 #[cfg(feature = "std")]
 use std::default::Default;
@@ -85,41 +89,109 @@ use core::hash::{Hasher, BuildHasherDefault};
 /// An implementation of the Fowler–Noll–Vo hash function.
 ///
 /// See the [crate documentation](index.html) for more details.
+#[verus_verify]
 #[allow(missing_copy_implementations)]
 pub struct FnvHasher(u64);
 
+verus! {
+
+pub const OFFSET: u64 = 0xcbf29ce484222325;
+
+pub open spec fn spec_fnv1a_step(hash: u64, byte: u8) -> u64 {
+    (((hash ^ (byte as u64)) as int * 0x100000001b3int) % 0x10000000000000000int) as u64
+}
+
+pub open spec fn spec_fnv1a_bytes(init: u64, bytes: Seq<u8>) -> u64
+    decreases bytes.len(),
+{
+    if bytes.len() == 0 {
+        init
+    } else {
+        spec_fnv1a_step(spec_fnv1a_bytes(init, bytes.drop_last()), bytes.last())
+    }
+}
+
+impl FnvHasher {
+    pub closed spec fn state(&self) -> u64 {
+        self.0
+    }
+}
+
+} // verus!
+
+#[verus_verify]
 impl Default for FnvHasher {
 
     #[inline]
+    #[verus_spec(result =>
+        ensures
+            result.state() == OFFSET,
+    )]
     fn default() -> FnvHasher {
         FnvHasher(0xcbf29ce484222325)
     }
 }
 
+#[verus_verify]
 impl FnvHasher {
     /// Create an FNV hasher starting with a state corresponding
     /// to the hash `key`.
     #[inline]
+    #[verus_spec(result =>
+        ensures
+            result.state() == key,
+    )]
     pub fn with_key(key: u64) -> FnvHasher {
         FnvHasher(key)
     }
 }
 
+#[verus_verify]
 impl Hasher for FnvHasher {
     #[inline]
+    #[verus_spec(returns self.state())]
     fn finish(&self) -> u64 {
         self.0
     }
 
     #[inline]
+    #[verus_spec(
+        ensures
+            final(self).state() == spec_fnv1a_bytes(old(self).state(), bytes@),
+    )]
     fn write(&mut self, bytes: &[u8]) {
         let FnvHasher(mut hash) = *self;
-
-        for byte in bytes.iter() {
-            hash = hash ^ (*byte as u64);
-            hash = hash.wrapping_mul(0x100000001b3);
+        proof_decl! {
+            let ghost initial = hash;
         }
-
+        /* Verus loop-invariant proof over slice prefixes.
+         * Origin Rust:
+         * for byte in bytes.iter() {
+         *     hash = hash ^ (*byte as u64);
+         *     hash = hash.wrapping_mul(0x100000001b3);
+         * }
+         */
+        let mut index = 0usize;
+        #[verus_spec(
+            invariant
+                index <= bytes@.len(),
+                hash == spec_fnv1a_bytes(initial, bytes@[..index]),
+            decreases bytes@.len() - index,
+        )]
+        while index < bytes.len() {
+            let byte = bytes[index];
+            hash = hash ^ (byte as u64);
+            hash = hash.wrapping_mul(0x100000001b3);
+            proof! {
+                let next = bytes@[..index + 1];
+                assert(next.drop_last() =~= bytes@[..index]);
+                assert(next.last() == byte);
+            }
+            index += 1;
+        }
+        proof! {
+            assert(bytes@[..index] =~= bytes@);
+        }
         *self = FnvHasher(hash);
     }
 }
@@ -135,6 +207,40 @@ pub type FnvHashMap<K, V> = HashMap<K, V, FnvBuildHasher>;
 #[cfg(feature = "std")]
 pub type FnvHashSet<T> = HashSet<T, FnvBuildHasher>;
 
+// Auxiliary proofs
+verus! {
+
+pub proof fn lemma_streaming(init: u64, left: Seq<u8>, right: Seq<u8>)
+    ensures
+        spec_fnv1a_bytes(init, left + right) == spec_fnv1a_bytes(
+            spec_fnv1a_bytes(init, left),
+            right,
+        ),
+    decreases right.len(),
+{
+    if right.len() == 0 {
+        assert(left + right =~= left);
+    } else {
+        lemma_streaming(init, left, right.drop_last());
+        assert((left + right).drop_last() =~= left + right.drop_last());
+        assert((left + right).last() == right.last());
+    }
+}
+
+pub proof fn lemma_upstream_vectors()
+    ensures
+        spec_fnv1a_bytes(OFFSET, seq![]) == 0xcbf29ce484222325u64,
+        spec_fnv1a_bytes(OFFSET, seq![b'a']) == 0xaf63dc4c8601ec8cu64,
+        spec_fnv1a_bytes(OFFSET, seq![b'f', b'o', b'o', b'b', b'a', b'r']) == 0x85944171f73967e8u64,
+{
+    reveal_with_fuel(spec_fnv1a_bytes, 8);
+    assert(spec_fnv1a_bytes(OFFSET, seq![]) == 0xcbf29ce484222325u64) by (compute_only);
+    assert(spec_fnv1a_bytes(OFFSET, seq![b'a']) == 0xaf63dc4c8601ec8cu64) by (compute_only);
+    assert(spec_fnv1a_bytes(OFFSET, seq![b'f', b'o', b'o', b'b', b'a', b'r']) == 0x85944171f73967e8u64)
+        by (compute_only);
+}
+
+} // verus!
 
 #[cfg(test)]
 mod test {
